@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Xây nhà thông minh</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body { touch-action: none; overflow: hidden; background: #f0f9ff; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        .game-container { display: flex; flex-direction: column; height: 100vh; }
+        
+        /* Phần trên: Khu vực xây dựng chính */
+        .canvas-container { 
+            flex: 1; 
+            position: relative; 
+            background: linear-gradient(to bottom, #87CEEB 0%, #e0f2fe 100%); 
+        }
+
+        canvas { display: block; width: 100%; height: 100%; }
+        
+        .quiz-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.9); display: none; flex-direction: column; align-items: center; justify-content: center; color: white; padding: 20px; z-index: 50; text-align: center; }
+        .option-btn { background: white; color: black; padding: 15px 40px; margin: 10px; border-radius: 20px; font-size: 1.8rem; font-weight: bold; cursor: pointer; border: 4px solid #3b82f6; }
+        .shape-option { width: 100px; height: 100px; cursor: pointer; margin: 15px; display: flex; align-items: center; justify-content: center; background: #f8fafc; border-radius: 12px; border: 2px dashed #cbd5e1; }
+        
+        #feedback { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); font-size: 2.5rem; font-weight: bold; z-index: 100; pointer-events: none; text-shadow: 2px 2px 4px rgba(0,0,0,0.2); }
+        
+        .instruction-top {
+            position: absolute;
+            top: 20px;
+            width: 100%;
+            text-align: center;
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: #1e40af;
+            z-index: 5;
+            pointer-events: none;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="feedback"></div>
+
+    <div class="game-container">
+        <div class="canvas-container" id="gameArea">
+            <div class="instruction-top">Bé hãy kéo các hình lên đúng vị trí nhé!</div>
+            <canvas id="gameCanvas"></canvas>
+        </div>
+    </div>
+
+    <div id="quizOverlay" class="quiz-overlay">
+        <h2 id="questionText" class="text-4xl mb-12 font-bold text-yellow-400"></h2>
+        <div id="optionsContainer" class="flex flex-wrap justify-center gap-6"></div>
+    </div>
+
+    <script>
+        const apiKey = "";
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const quizOverlay = document.getElementById('quizOverlay');
+        const questionText = document.getElementById('questionText');
+        const optionsContainer = document.getElementById('optionsContainer');
+        const feedback = document.getElementById('feedback');
+
+        let width, height;
+        let shapes = [];
+        let draggedShape = null;
+        let isDragging = false;
+        let offsetX, offsetY;
+
+        // Kích thước chuẩn cho ngôi nhà
+        const HOUSE_SIZE = 160;
+        const ROOF_WIDTH = 200;
+        const ROOF_HEIGHT = 100;
+        const SUN_RADIUS = 50;
+
+        let targets = {};
+
+        function init() {
+            resize();
+            createShapes();
+            animate();
+            
+            canvas.addEventListener('mousedown', startDrag);
+            canvas.addEventListener('mousemove', drag);
+            canvas.addEventListener('mouseup', endDrag);
+            canvas.addEventListener('touchstart', (e) => { e.preventDefault(); startDrag(e.touches[0]); }, {passive: false});
+            canvas.addEventListener('touchmove', (e) => { e.preventDefault(); drag(e.touches[0]); }, {passive: false});
+            canvas.addEventListener('touchend', (e) => { e.preventDefault(); endDrag(); }, {passive: false});
+        }
+
+        function resize() {
+            const container = document.getElementById('gameArea');
+            width = canvas.width = container.clientWidth;
+            height = canvas.height = container.clientHeight;
+
+            // Bố cục mới: Ngôi nhà ở bên PHẢI (65% width)
+            targets = {
+                sun: { x: width * 0.85, y: height * 0.2, radius: SUN_RADIUS, placed: false, name: 'mặt trời' },
+                body: { x: width * 0.7, y: height * 0.7, width: HOUSE_SIZE, height: HOUSE_SIZE, placed: false, name: 'thân nhà' },
+                roof: { x: width * 0.7, y: height * 0.7 - HOUSE_SIZE/2 - ROOF_HEIGHT/2, width: ROOF_WIDTH, height: ROOF_HEIGHT, placed: false, name: 'mái nhà' }
+            };
+        }
+
+        function createShapes() {
+            shapes = [];
+            // Bố cục mới: Các hình ở bên TRÁI (khay chứa dọc)
+            const dockX = width * 0.2;
+            
+            // Thân nhà (Vuông xanh)
+            shapes.push({ 
+                id: 'body', type: 'square', color: '#3b82f6', 
+                x: dockX, y: height * 0.7, 
+                size: HOUSE_SIZE, 
+                originalX: dockX, originalY: height * 0.7, 
+                target: 'body' 
+            });
+
+            // Mái nhà (Tam giác đỏ)
+            shapes.push({ 
+                id: 'roof', type: 'triangle', color: '#ef4444', 
+                x: dockX, y: height * 0.4, 
+                size: ROOF_WIDTH, height: ROOF_HEIGHT,
+                originalX: dockX, originalY: height * 0.4, 
+                target: 'roof' 
+            });
+
+            // Mặt trời (Tròn vàng)
+            shapes.push({ 
+                id: 'sun', type: 'circle', color: '#facc15', 
+                x: dockX, y: height * 0.15, 
+                size: SUN_RADIUS, 
+                originalX: dockX, originalY: height * 0.15, 
+                target: 'sun' 
+            });
+        }
+
+        function drawShape(s, isGhost = false) {
+            ctx.save();
+            ctx.fillStyle = s.color;
+            if (isGhost) {
+                ctx.globalAlpha = 0.2;
+                ctx.strokeStyle = "#475569";
+                ctx.lineWidth = 2;
+                ctx.setLineDash([5, 5]);
+            }
+            
+            ctx.beginPath();
+            if (s.type === 'square') {
+                ctx.fillRect(s.x - s.size / 2, s.y - s.size / 2, s.size, s.size);
+                if (isGhost) ctx.strokeRect(s.x - s.size / 2, s.y - s.size / 2, s.size, s.size);
+            } else if (s.type === 'triangle') {
+                ctx.moveTo(s.x, s.y - s.height / 2);
+                ctx.lineTo(s.x - s.size / 2, s.y + s.height / 2);
+                ctx.lineTo(s.x + s.size / 2, s.y + s.height / 2);
+                ctx.closePath();
+                ctx.fill();
+                if (isGhost) ctx.stroke();
+            } else if (s.type === 'circle') {
+                ctx.arc(s.x, s.y, s.size, 0, Math.PI * 2);
+                ctx.fill();
+                if (isGhost) ctx.stroke();
+            }
+            ctx.restore();
+        }
+
+        function animate() {
+            ctx.clearRect(0, 0, width, height);
+
+            // 1. Vẽ vùng chứa hình bên trái (nền mờ nhẹ cho khay)
+            ctx.fillStyle = "rgba(255, 255, 255, 0.3)";
+            ctx.fillRect(0, 0, width * 0.4, height);
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.5)";
+            ctx.lineWidth = 4;
+            ctx.strokeRect(0, 0, width * 0.4, height);
+
+            // 2. Vẽ các bóng mục tiêu bên PHẢI
+            drawShape({ type: 'circle', color: '#94a3b8', x: targets.sun.x, y: targets.sun.y, size: targets.sun.radius }, true);
+            drawShape({ type: 'square', color: '#94a3b8', x: targets.body.x, y: targets.body.y, size: targets.body.width }, true);
+            drawShape({ type: 'triangle', color: '#94a3b8', x: targets.roof.x, y: targets.roof.y, size: targets.roof.width, height: targets.roof.height }, true);
+
+            // 3. Vẽ các hình khối
+            shapes.forEach(s => drawShape(s));
+            
+            requestAnimationFrame(animate);
+        }
+
+        function startDrag(e) {
+            const rect = canvas.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            const mouseY = e.clientY - rect.top;
+
+            for (let i = shapes.length - 1; i >= 0; i--) {
+                const s = shapes[i];
+                let hit = false;
+                if (s.type === 'circle') {
+                    const dist = Math.hypot(mouseX - s.x, mouseY - s.y);
+                    if (dist < s.size + 20) hit = true;
+                } else if (s.type === 'square') {
+                    if (mouseX > s.x - s.size/2 - 20 && mouseX < s.x + s.size/2 + 20 && mouseY > s.y - s.size/2 - 20 && mouseY < s.y + s.size/2 + 20) hit = true;
+                } else if (s.type === 'triangle') {
+                    if (mouseX > s.x - s.size/2 - 20 && mouseX < s.x + s.size/2 + 20 && mouseY > s.y - s.height/2 - 20 && mouseY < s.y + s.height/2 + 20) hit = true;
+                }
+
+                if (hit) {
+                    draggedShape = s;
+                    isDragging = true;
+                    offsetX = mouseX - s.x;
+                    offsetY = mouseY - s.y;
+                    shapes.splice(i, 1);
+                    shapes.push(draggedShape);
+                    break;
+                }
+            }
+        }
+
+        function drag(e) {
+            if (!isDragging || !draggedShape) return;
+            const rect = canvas.getBoundingClientRect();
+            draggedShape.x = e.clientX - rect.left - offsetX;
+            draggedShape.y = e.clientY - rect.top - offsetY;
+        }
+
+        function endDrag() {
+            if (!draggedShape) return;
+
+            const t = targets[draggedShape.target];
+            const dist = Math.hypot(draggedShape.x - t.x, draggedShape.y - t.y);
+
+            if (dist < 80) {
+                draggedShape.x = t.x;
+                draggedShape.y = t.y;
+                t.placed = true;
+                playTone(440, 0.1); 
+            } else {
+                draggedShape.x = draggedShape.originalX;
+                draggedShape.y = draggedShape.originalY;
+            }
+
+            isDragging = false;
+            draggedShape = null;
+
+            if (targets.sun.placed && targets.body.placed && targets.roof.placed) {
+                setTimeout(startQuiz, 800);
+            }
+        }
+
+        // --- CÂU HỎI & TTS ---
+        let currentQuestion = 0;
+        const questions = [
+            { text: "Nhà có mấy hình?", options: ["1", "2", "3"], correct: "2", type: 'text' },
+            { text: "Mái nhà hình gì?", options: ["tam giác", "tròn", "vuông"], correct: "tam giác", type: 'shape' },
+            { text: "Mặt trời hình gì?", options: ["vuông", "tròn", "tam giác"], correct: "tròn", type: 'shape' }
+        ];
+
+        async function speak(text) {
+            try {
+                const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: `Nói bằng giọng nữ Việt Nam: ${text}` }] }],
+                        generationConfig: {
+                            responseModalities: ["AUDIO"],
+                            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Aoede" } } }
+                        }
+                    })
+                });
+                const data = await response.json();
+                const audioData = data.candidates[0].content.parts[0].inlineData.data;
+                const audioBlob = pcmToWav(audioData, 24000);
+                const audio = new Audio(URL.createObjectURL(audioBlob));
+                audio.play();
+            } catch (e) {}
+        }
+
+        function pcmToWav(base64, sampleRate) {
+            const binary = atob(base64);
+            const buffer = new ArrayBuffer(44 + binary.length);
+            const view = new DataView(buffer);
+            const writeStr = (off, s) => { for(let i=0;i<s.length;i++) view.setUint8(off+i, s.charCodeAt(i)); };
+            writeStr(0, 'RIFF'); view.setUint32(4, 32 + binary.length, true);
+            writeStr(8, 'WAVE'); writeStr(12, 'fmt ');
+            view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+            view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate*2, true);
+            view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+            writeStr(36, 'data'); view.setUint32(40, binary.length, true);
+            for(let i=0;i<binary.length;i++) view.setUint8(44+i, binary.charCodeAt(i));
+            return new Blob([buffer], { type: 'audio/wav' });
+        }
+
+        function playTone(f, d, t='sine') {
+            const ac = new (window.AudioContext || window.webkitAudioContext)();
+            const o = ac.createOscillator();
+            const g = ac.createGain();
+            o.type = t; o.frequency.value = f; g.gain.value = 0.1;
+            o.connect(g); g.connect(ac.destination);
+            o.start(); o.stop(ac.currentTime + d);
+        }
+
+        function startQuiz() {
+            quizOverlay.style.display = 'flex';
+            showQuestion();
+        }
+
+        function showQuestion() {
+            const q = questions[currentQuestion];
+            questionText.innerText = `Câu hỏi ${currentQuestion+1}: ${q.text}`;
+            optionsContainer.innerHTML = '';
+            speak(q.text);
+
+            q.options.forEach(opt => {
+                const btn = document.createElement('div');
+                btn.className = q.type === 'text' ? 'option-btn flex items-center justify-center' : 'shape-option bg-white p-4 shadow-lg scale-125';
+                btn.onclick = () => checkAnswer(opt);
+                
+                if (q.type === 'text') {
+                    btn.innerText = `Số ${opt}`;
+                } else {
+                    btn.innerHTML = createShapeSVG(opt);
+                }
+                optionsContainer.appendChild(btn);
+            });
+        }
+
+        function createShapeSVG(type) {
+            let path = "";
+            if (type === 'tròn') path = '<circle cx="50" cy="50" r="40" fill="#facc15" />';
+            else if (type === 'vuông') path = '<rect x="15" y="15" width="70" height="70" fill="#3b82f6" />';
+            else if (type === 'tam giác') path = '<polygon points="50,15 15,85 85,85" fill="#ef4444" />';
+            return `<svg viewBox="0 0 100 100" width="80" height="80">${path}</svg>`;
+        }
+
+        function checkAnswer(ans) {
+            const q = questions[currentQuestion];
+            if (ans === q.correct) {
+                feedback.innerText = "Đúng rồi! Giỏi quá! 🌟";
+                feedback.style.color = "#16a34a";
+                playTone(523, 0.1); setTimeout(() => playTone(659, 0.2), 100);
+                setTimeout(() => {
+                    feedback.innerText = "";
+                    currentQuestion++;
+                    if (currentQuestion < questions.length) showQuestion();
+                    else {
+                        questionText.innerText = "Bé đã hoàn thành xuất sắc!";
+                        optionsContainer.innerHTML = '<button class="option-btn" onclick="location.reload()">Chơi lại nhé</button>';
+                    }
+                }, 2000);
+            } else {
+                feedback.innerText = "Bé thử lại nhé! ❌";
+                feedback.style.color = "#dc2626";
+                playTone(120, 0.4, 'sawtooth');
+                setTimeout(() => feedback.innerText = "", 1000);
+            }
+        }
+
+        window.onload = init;
+        window.onresize = () => { resize(); createShapes(); };
+    </script>
+</body>
+</html>
